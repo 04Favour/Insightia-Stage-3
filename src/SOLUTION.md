@@ -10,10 +10,10 @@ This document covers the optimization approach, design decisions, trade-offs, an
 
 ### Problem
 
-With over 1 million profile records and hundreds to thousands of queries per minute, two bottlenecks emerge:
+With over 1 million profile records and hundreds to thousands of queries per minute, two bottlenecks show up pretty quickly:
 
-1. **Full table scans** — without indexes, every filter query scans the entire `profiles` table. On a 1M+ row table over a remote database connection, this produces unacceptable latency.
-2. **Redundant computation** — repeated queries (same filters, different users or sessions) hit the database every time, wasting compute and network round-trips.
+1. **Full table scans** — without indexes, every filter query has to scan the entire `profiles` table. On a 1M+ row table over a remote database connection, that's unacceptable latency.
+2. **Redundant computation** — repeated queries with the same filters hit the database every single time, wasting compute and network round-trips for no reason.
 
 ### What was implemented
 
@@ -31,17 +31,17 @@ idx_age                (age)
 idx_country_id         (country_id)
 ```
 
-The most common query patterns filter on some combination of `gender`, `country_id`, and `age`. Without composite indexes, PostgreSQL performs a sequential scan across all rows for every query. With them, it uses an index seek — reducing lookup cost from O(N) to O(log N).
+The most common query patterns filter on some combination of `gender`, `country_id`, and `age`. Without composite indexes, PostgreSQL does a sequential scan across all rows every time. With them, it uses an index seek — dropping lookup cost from O(N) to O(log N).
 
 Composite index column order follows selectivity: `country_id` has higher cardinality than `gender`, so it leads in multi-column indexes where both appear.
 
 #### 2. In-memory query result cache
 
-Added via `@nestjs/cache-manager` with no external store (no Redis required). Cache is global, with a 90-second TTL and a maximum of 500 entries (LRU eviction when full).
+Added via `@nestjs/cache-manager` with no external store (no Redis needed). Cache is global, with a 90-second TTL and a maximum of 500 entries — LRU eviction kicks in when it's full.
 
 Both `findAll` (structured filter queries) and `search` (natural language queries) check the cache before touching the database. On a hit, the result is returned immediately — no database round-trip, no network latency.
 
-TTL is set to 90 seconds: short enough that newly ingested data appears within two minutes, long enough to absorb burst traffic where the same query is issued repeatedly across users and sessions.
+TTL is 90 seconds: short enough that newly ingested data shows up within two minutes, long enough to absorb burst traffic where the same query fires repeatedly across users and sessions.
 
 #### 3. Connection pooling
 
@@ -54,7 +54,7 @@ idleTimeoutMillis: 30,000
 connectionTimeoutMillis: 5,000
 ```
 
-Each database query over a remote connection requires acquiring a connection. Without pooling, connections are opened and closed per request. With a pool of 10, connections are reused across concurrent requests, eliminating per-request connection handshake latency.
+Every database query over a remote connection needs to acquire a connection. Without pooling, connections are opened and closed per request. With a pool of 10, connections are reused across concurrent requests — eliminating the per-request handshake latency entirely.
 
 ### Before / After comparison
 
@@ -81,7 +81,7 @@ Users express the same intent in different ways:
 - `"Nigerian females between ages 20 and 45"`
 - `"Women aged 20–45 living in Nigeria"`
 
-Without normalization, these produce different cache keys even though they resolve to identical database queries. The cache is bypassed, the database is queried twice, and results are stored redundantly.
+Without normalization, these produce different cache keys even though they resolve to identical database queries. The cache gets bypassed, the database gets hit twice, and results are stored redundantly. That defeats the whole point of caching.
 
 ### What was implemented
 
@@ -94,7 +94,7 @@ Converts a parsed filter object into a canonical form:
 - String values (gender, age_group) are lowercased and trimmed
 - `country_id` is always uppercased (ISO 3166-1 alpha-2 codes are uppercase by convention)
 - If `min_age > max_age`, they are swapped defensively
-- `undefined` and `null` values are omitted entirely
+- `undefined` and `null` values are dropped entirely
 
 #### `buildCacheKey(prefix, filters, extra): string`
 
@@ -105,15 +105,15 @@ Converts a parsed filter object into a canonical form:
 5. SHA-256 hashes the result and takes the first 16 hex characters
 6. Returns `prefix:hash` (e.g. `search:a3f2c1b4e7d09812`)
 
-**Key property:** two semantically identical queries will always produce the same cache key, regardless of key insertion order, string casing, or field order in the original input.
+**Key property:** two semantically identical queries will always produce the same cache key — regardless of key insertion order, string casing, or field order in the original input.
 
-This is applied in `ProfileService` before any cache lookup — in both `findAll` and `search`.
+This runs in `ProfileService` before any cache lookup — in both `findAll` and `search`.
 
 ### Design constraints respected
 
 - **Deterministic** — same input always produces same key, no randomness
 - **No AI/LLMs** — pure string transformation and hashing
-- **No incorrect interpretations** — normalization only affects casing and key ordering, not semantic content. It does not alter filter values.
+- **No incorrect interpretations** — normalization only touches casing and key ordering, not semantic content. Filter values are never altered.
 
 ---
 
@@ -121,10 +121,10 @@ This is applied in `ProfileService` before any cache lookup — in both `findAll
 
 ### Problem
 
-Users need to upload CSV files with up to 500,000 rows. Naive approaches fail:
+Users need to upload CSV files with up to 500,000 rows. Naive approaches fall apart fast:
 
-- **Row-by-row inserts** — 500,000 individual INSERT statements saturate the database
-- **Loading the full file into memory** — a 500,000-row file can exceed available RAM and blocks other requests
+- **Row-by-row inserts** — 500,000 individual INSERT statements will saturate the database
+- **Loading the full file into memory** — a 500,000-row file can blow past available RAM and blocks everything else
 - **Synchronous processing** — a long-running upload blocks the event loop and degrades query performance for other users
 
 ### What was implemented
@@ -137,13 +137,13 @@ Users need to upload CSV files with up to 500,000 rows. Naive approaches fail:
 
 The uploaded file buffer is converted to a `Readable` stream and piped through `csv-parse` in streaming mode. The parser emits one record at a time — the full file is never held in memory.
 
-Valid rows are collected into a chunk array. When the chunk reaches 500 rows, it is flushed as a single bulk `INSERT ... ON CONFLICT (name) DO NOTHING`. The chunk is then cleared and collection resumes. At end-of-file, any remaining rows are flushed.
+Valid rows are collected into a chunk array. When the chunk hits 500 rows, it's flushed as a single bulk `INSERT ... ON CONFLICT (name) DO NOTHING`. The chunk clears and collection resumes. At end-of-file, any remaining rows are flushed.
 
-This means peak memory usage is bounded by chunk size (500 rows × ~200 bytes ≈ 100KB), regardless of file size.
+Peak memory usage is bounded by chunk size (500 rows × ~200 bytes ≈ 100KB), regardless of file size.
 
 #### Non-blocking uploads
 
-NestJS runs on Node.js's event loop. The streaming parser and async chunk flushes yield between iterations, allowing the event loop to handle incoming read queries between chunk inserts. Uploads do not starve the query path.
+NestJS runs on Node.js's event loop. The streaming parser and async chunk flushes yield between iterations, letting the event loop handle incoming read queries between chunk inserts. Uploads don't starve the query path.
 
 #### Bulk insert with idempotency
 
@@ -157,11 +157,11 @@ this.profileRepo
   .execute();
 ```
 
-`orIgnore()` compiles to `INSERT ... ON CONFLICT (name) DO NOTHING`. This handles duplicate names at the database level without a per-row `SELECT` check — matching the same idempotency rule as `POST /api/profiles`.
+`orIgnore()` compiles to `INSERT ... ON CONFLICT (name) DO NOTHING`. Duplicate names are handled at the database level — no per-row `SELECT` check needed. Same idempotency rule as `POST /api/profiles`.
 
 #### Concurrent uploads
 
-Each upload is an independent async pipeline. Multiple concurrent uploads run as separate streams writing independent chunks. TypeORM's connection pool (max 10) handles connection sharing. No locking or coordination is needed.
+Each upload is an independent async pipeline. Multiple concurrent uploads run as separate streams writing independent chunks. TypeORM's connection pool (max 10) handles connection sharing. No locking or coordination needed.
 
 ### Validation
 
@@ -176,7 +176,7 @@ Each row is validated before being added to the chunk:
 | Duplicate name (caught by DB on bulk insert) | `duplicate_name` |
 | Wrong column count or broken encoding | `malformed_row` |
 
-A single bad row never fails the upload. The parser continues to the next row.
+One bad row never fails the whole upload. The parser moves on to the next row.
 
 ### Failure handling
 
@@ -208,13 +208,13 @@ A single bad row never fails the upload. The parser continues to the next row.
 
 ## Trade-offs and Simplifications
 
-**In-memory cache vs Redis** — The cache resets on every server restart and is not shared across multiple instances. For a single-instance deployment this is fine. If the system scales to multiple instances, each would have its own cache and the hit rate would degrade. Redis would be the correct fix at that point — the interface (`CACHE_MANAGER`) is already abstracted, so switching requires only a store configuration change.
+**In-memory cache vs Redis** — The cache resets on every server restart and isn't shared across multiple instances. For a single-instance deployment this is fine. If the system scales out, each instance would have its own cache and hit rates would drop. Redis is the right fix at that point — the interface (`CACHE_MANAGER`) is already abstracted, so switching is just a store configuration change.
 
-**Chunk size of 500** — Chosen to balance insert throughput (larger chunks = fewer round-trips) against memory pressure and transaction size. Very large chunks increase the cost of a chunk-level failure. 500 rows is a practical midpoint.
+**Chunk size of 500** — Balances insert throughput (larger chunks = fewer round-trips) against memory pressure and transaction size. Very large chunks make chunk-level failures more costly. 500 rows is a practical midpoint.
 
-**No streaming response for uploads** — The endpoint waits for the full ingestion to complete before returning the summary. For a 500,000-row file this may take 10–30 seconds depending on database latency. A proper production system might use a job queue and a polling endpoint. Given the constraint of no unnecessary infrastructure, synchronous response with async internals is the right call here.
+**No streaming response for uploads** — The endpoint waits for the full ingestion to complete before returning the summary. For a 500,000-row file this could take 10–30 seconds depending on database latency. A proper production system would use a job queue with a polling endpoint. Given the constraint of no unnecessary infrastructure, synchronous response with async internals is the right call here.
 
-**No active cache invalidation on ingestion** — When a CSV is uploaded, existing cache entries are not cleared. They expire naturally within 90 seconds. This means a query issued immediately after a large ingestion may return slightly stale results. For an analytical platform with batch ingestion this is acceptable.
+**No active cache invalidation on ingestion** — When a CSV is uploaded, existing cache entries aren't cleared. They expire naturally within 90 seconds. A query issued right after a large ingestion might return slightly stale results. For an analytical platform with batch ingestion, that's an acceptable trade-off.
 
 ---
 

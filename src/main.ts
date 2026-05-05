@@ -53,7 +53,7 @@ async function bootstrap() {
   exposedHeaders: ['Set-Cookie'],
 });
   app.useGlobalFilters(new AllExceptionsFilter());
-  const port = process.env.PORT || 3004;
+  const port = process.env.PORT || 3000;
   await app.listen(port);
   console.log(`🚀 Insighta Engine running on http://localhost:${port}`);
 }

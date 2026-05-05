@@ -1,36 +1,40 @@
-# Insighta Labs+ Backend
+# Insighta Labs+
 
-A secure, multi-interface profile intelligence platform built with NestJS and PostgreSQL.
+Insighta Labs+ is an intelligent profile intelligence platform built to grow at scale. At its core, it handles natural language parsing to classify and match attributes like gender, country, age, and more across a set of people — think of it as a smart, structured way to make sense of profile data.
+
+Built on NestJS and PostgreSQL, it exposes a secure multi-interface system that works whether you're hitting it from a CLI, a web portal, or directly via REST.
 
 ## System Architecture
 
+```
 ┌─────────────────────────────────────────────────────┐
 │                    Insighta Labs+                    │
 ├─────────────┬──────────────────┬────────────────────┤
 │   CLI Tool  │   Web Portal     │   Direct API       │
 │  (Node.js)  │   (Next.js)      │   (REST)           │
 └──────┬──────┴────────┬─────────┴────────┬───────────┘
-│               │                  │
-└───────────────▼──────────────────┘
-│
-┌────────▼────────┐
-│  NestJS Backend │
-│   Port 3000     │
-├─────────────────┤
-│  Auth Module    │
-│  Profile Module │
-│  RBAC Guards    │
-│  Rate Limiting  │
-└────────┬────────┘
-│
-┌────────▼────────┐
-│   PostgreSQL    │
-│   (Supabase)    │
-│                 │
-│  users          │
-│  profiles       │
-│  refresh_tokens │
-└─────────────────┘
+       │               │                  │
+       └───────────────▼──────────────────┘
+                       │
+              ┌────────▼────────┐
+              │  NestJS Backend │
+              │   Port 3000     │
+              ├─────────────────┤
+              │  Auth Module    │
+              │  Profile Module │
+              │  RBAC Guards    │
+              │  Rate Limiting  │
+              └────────┬────────┘
+                       │
+              ┌────────▼────────┐
+              │   PostgreSQL    │
+              │   (Supabase)    │
+              │                 │
+              │  users          │
+              │  profiles       │
+              │  refresh_tokens │
+              └─────────────────┘
+```
 
 ## Auth Flow
 
@@ -49,6 +53,7 @@ A secure, multi-interface profile intelligence platform built with NestJS and Po
 - CLI stores credentials at `~/.insighta/credentials.json`
 
 ### Token Expiry
+
 | Token | Expiry |
 |-------|--------|
 | Access token | 3 minutes |
@@ -80,6 +85,10 @@ Routes marked `@Public()` bypass JWT guard entirely (auth endpoints).
 
 All `/api/*` endpoints require the header:
 
+```
+X-API-Version: 1
+```
+
 Missing header returns `400 Bad Request`.
 
 ## Rate Limiting
@@ -91,12 +100,12 @@ Missing header returns `400 Bad Request`.
 
 ## Natural Language Parsing
 
-The NLP parser (`src/profile/nlp/query-parser.ts`) extracts structured filters from free-text queries using keyword matching and pattern recognition:
+The NLP parser (`src/profile/nlp/query-parser.ts`) is where the intelligence lives. It extracts structured filters from free-text queries using keyword matching and pattern recognition — no need to write SQL, just describe what you're looking for.
 
-- Gender: detects "male", "female", "men", "women", "boys", "girls"
-- Age groups: detects "young", "adult", "senior", "child", "teenager"
-- Age ranges: detects patterns like "under 30", "over 25", "between 20 and 40"
-- Countries: detects country names and ISO codes (e.g. "Nigeria" → "NG")
+- **Gender** — detects "male", "female", "men", "women", "boys", "girls"
+- **Age groups** — detects "young", "adult", "senior", "child", "teenager"
+- **Age ranges** — detects patterns like "under 30", "over 25", "between 20 and 40"
+- **Countries** — detects country names and ISO codes (e.g. "Nigeria" → "NG")
 
 Example: `"young males from Nigeria"` → `{ gender: "male", age_group: "young adult", country_id: "NG" }`
 
@@ -135,6 +144,7 @@ FRONTEND_URL=http://localhost:3001
 ## API Endpoints
 
 ### Auth
+
 | Method | Endpoint | Auth | Description |
 |--------|----------|------|-------------|
 | GET | /auth/github | Public | Initiate GitHub OAuth |
@@ -144,6 +154,7 @@ FRONTEND_URL=http://localhost:3001
 | GET | /auth/me | Bearer | Current user |
 
 ### Profiles
+
 | Method | Endpoint | Role | Description |
 |--------|----------|------|-------------|
 | GET | /api/profiles | Any | List profiles |
@@ -158,5 +169,4 @@ FRONTEND_URL=http://localhost:3001
 - PostgreSQL (Supabase)
 - TypeORM
 - Passport.js (GitHub OAuth + JWT)
-- @nestjs/throttler (rate limiting)# Insightia-Stage-3
-# Insightia-Stage-3
+- @nestjs/throttler (rate limiting)
